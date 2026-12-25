@@ -19,9 +19,14 @@ So I turned these hidden parts into real objects. You put cards on the table for
 
 For example, a model that only saw daytime photos looks at a cat at night. It says "dog" and it is 88% sure. If you move the slider above 88%, the decision goes to a person and the mistake is caught.
 
-![The night cat example on the screen](images/task1_night_photo.png)
+<p>
+  <img src="images/task1_night_photo.png" width="49%" alt="The AI calls a night cat a dog and is 88% sure">
+  <img src="images/task2_human_oversight.png" width="49%" alt="With a higher level the decision goes to a human">
+</p>
 
-The night cat example. The screen is in Turkish because our participants were Turkish speakers: "Köpek" means dog, "Güven" means confidence. The AI is simulated with fixed answers, so everyone sees the same results.
+Left: the wrong answer is used and nobody notices. Right: the slider is higher, so a human catches the mistake.
+
+The AI is simulated with fixed answers, so everyone sees the same results. The study used the Turkish version of this screen.
 
 ## The hardware
 
@@ -63,18 +68,3 @@ One problem I had to solve: some readers started with their clock stopped. The f
 This was a small study and people were placed in groups by when they were free, not randomly. The confidence result is also not significant after correcting for multiple tests, so I see it as a hint and not a proof. Next I would like to test it with more people, assign them randomly, and make the card reading more reliable.
 
 More details are in the [report](report/final_report.pdf) (a shortened public copy). To protect the participants, this repository has no individual answers.
-
-## Try it
-
-You don't need the hardware. Download [interface/index.html](interface/index.html), open it in Chrome or Edge, and click the cards.
-
-With the hardware: upload [firmware/main.cpp](firmware/main.cpp) with PlatformIO or the Arduino IDE (it needs the MFRC522 library), open the same page, and press the "Masaya bağlan" (connect) button.
-
-## About
-
-This was a group project for CS 449 Human-Computer Interaction at Sabancı University, Fall 2026.
-
-Hardware and firmware: Umut Ölçer.
-Group members: Umut Köprülü, Efe Kaan Baydan, Mehmet Salcan, Alp Pişkin, Alp Eren Gül, Umut Ölçer.
-
-MIT License.
