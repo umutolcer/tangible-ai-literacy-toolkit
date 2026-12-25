@@ -4,7 +4,7 @@ Reads raw_answers_transcribed.csv (same folder) and prints every number used in
 the final presentation and report. Requires pandas and scipy.
 The data file is not in the public repository: participants were told that
 only group results would be shared.
-Answer keys are from the researcher protocol (03-Arastirmaci-Protokolu.pdf).
+Answer keys are from the researcher protocol (study-materials/researcher_protocol_TR.pdf).
 """
 from pathlib import Path
 import pandas as pd
