@@ -1,36 +1,33 @@
-// Yapay zekâ masası yazılımı: 4 NFC okuyucu + sürgü → USB seri (115200), satır başına bir JSON.
-// Tarayıcıdaki yapay-zeka-masasi.html bu satırları okur:
-//   {"t":"okuyucu","slot":"veri","durum":"hazir"}            açılışta her cep için: hazir | uyku | yok
-//   {"t":"kart","slot":"veri","uid":"04:EA:67:DA:6D:71:80","kod":"V2"}  cebe kart ya da jeton kondu (kod: listede yoksa null)
-//   {"t":"kart","slot":"veri","uid":null}                     cep boşaldı
-//   {"t":"surgu","ham":2730}                                  sürgü 0–4095 (değişince ve 2 sn'de bir)
-// Tarayıcı "?" yollarsa hepsini yeniden yazar. Çıktı iki USB-C girişinde de görünür.
+// Reads four NFC readers and a slider, and sends one JSON line per change over USB (115200 baud).
+// Key names are Turkish: okuyucu = reader, kart = card, surgu = slider,
+// veri = data, fotograf = photo, denetim = human check.
+// If the browser sends "?", the full state is sent again.
 #include <Arduino.h>
 #include <SPI.h>
 #include <MFRC522.h>
 
-const uint8_t PIN_RST = 15;                       // 4 okuyucuda ortak
-const uint8_t SS_PIN[4] = {5, 4, 21, 6};          // Veri, Fotoğraf, Model, Denetim
+const uint8_t PIN_RST = 15;                       // shared by all four readers
+const uint8_t SS_PIN[4] = {5, 4, 21, 6};          // data, photo, model, human check
 const char* SLOT[4] = {"veri", "fotograf", "model", "denetim"};
 const uint8_t PIN_SURGU = 7;
-const bool SURGU_BAGLI = true;                    // sürgü takılı değilse false (boştaki pin rastgele değer verir)
-const int KACIRMA = 4;                            // art arda bu kadar turda görülmeyen kart kalktı sayılır
+const bool SURGU_BAGLI = true;                    // set to false if no slider is connected
+const int KACIRMA = 4;                            // missed reads before a card counts as removed
 
-// UID → nesne kodu (rehberin 7. adımındaki liste, 09.12.2026)
+// tag UID to card code
 struct Kart { const char* uid; const char* kod; };
 const Kart KARTLAR[] = {
-  {"04:A6:67:DA:6D:71:80", "V1"},  // Veri · Yalnız gündüz
-  {"04:EA:67:DA:6D:71:80", "V2"},  // Veri · Gündüz + gece
-  {"04:AA:67:DA:6D:71:80", "V3"},  // Veri · Çoğu köpek
-  {"04:B2:67:DA:6D:71:80", "G1"},  // Fotoğraf · Gündüz, kedi
-  {"04:A2:67:DA:6D:71:80", "G2"},  // Fotoğraf · Gece, kedi
-  {"04:AE:67:DA:6D:71:80", "G3"},  // Fotoğraf · Gündüz, köpek
-  {"04:B6:67:DA:6D:71:80", "G4"},  // Fotoğraf · Gündüz, tavşan
-  {"04:C2:67:DA:6D:71:80", "M1"},  // Model · Basit model
-  {"04:BE:67:DA:6D:71:80", "M2"},  // Model · Gelişmiş model
-  {"04:BA:67:DA:6D:71:80", "D1"},  // Denetim · Tam otomatik
-  {"04:C6:67:DA:6D:71:80", "D2"},  // Denetim · Emin değilse insana
-  {"04:CA:67:DA:6D:71:80", "D3"},  // Denetim · Her karar insana
+  {"04:A6:67:DA:6D:71:80", "V1"},  // data: day only
+  {"04:EA:67:DA:6D:71:80", "V2"},  // data: day and night
+  {"04:AA:67:DA:6D:71:80", "V3"},  // data: mostly dogs
+  {"04:B2:67:DA:6D:71:80", "G1"},  // photo: cat, day
+  {"04:A2:67:DA:6D:71:80", "G2"},  // photo: cat, night
+  {"04:AE:67:DA:6D:71:80", "G3"},  // photo: dog, day
+  {"04:B6:67:DA:6D:71:80", "G4"},  // photo: rabbit, day
+  {"04:C2:67:DA:6D:71:80", "M1"},  // model: simple
+  {"04:BE:67:DA:6D:71:80", "M2"},  // model: advanced
+  {"04:BA:67:DA:6D:71:80", "D1"},  // fully automatic
+  {"04:C6:67:DA:6D:71:80", "D2"},  // ask a human if unsure
+  {"04:CA:67:DA:6D:71:80", "D3"},  // human checks everything
 };
 
 const char* kodBul(const String& uid) {
@@ -38,7 +35,7 @@ const char* kodBul(const String& uid) {
   return nullptr;
 }
 
-// Her yazılanı iki girişe birden gönderir.
+// writes to both USB ports
 class IkiSeri : public Print {
  public:
   size_t write(uint8_t c) override { Serial.write(c); Serial0.write(c); return 1; }
@@ -48,7 +45,7 @@ class IkiSeri : public Print {
 MFRC522 okuyucu[4];
 const char* durumYazi[4];
 bool hazir[4];
-String kart[4];                                   // cepteki kartın UID'si, boşsa ""
+String kart[4];                                   // UID of the card in each slot, empty if none
 int kacirma[4];
 int surguHam = -1;
 float surguOrt = -1;
@@ -60,12 +57,12 @@ uint16_t sayac(MFRC522& o) {
 
 bool bilinenSurum(byte v) { return v == 0x88 || v == 0x90 || v == 0x91 || v == 0x92 || v == 0xB2 || v == 0x12; }
 
-// Okuyucu var mı, saati (kristali) çalışıyor mu?
+// is the reader there, and is its clock running?
 void okuyucuKur(int i) {
   MFRC522& o = okuyucu[i];
-  o.PCD_Init(SS_PIN[i], MFRC522::UNUSED_PIN);    // RST'yi biz sürüyoruz
+  o.PCD_Init(SS_PIN[i], MFRC522::UNUSED_PIN);    // reset is handled in setup()
   byte v = o.PCD_ReadRegister(MFRC522::VersionReg);
-  o.PCD_WriteRegister(MFRC522::ControlReg, 0x40); // zamanlayıcıyı başlat
+  o.PCD_WriteRegister(MFRC522::ControlReg, 0x40); // start the timer
   delay(2);
   uint16_t a = sayac(o);
   delay(3);
@@ -107,11 +104,11 @@ void hepsiniYolla() {
 }
 
 void setup() {
-  Serial.setTxTimeoutMs(0);                       // tarayıcı bağlı değilken beklemesin
+  Serial.setTxTimeoutMs(0);                       // don't wait when no browser is connected
   Serial.begin(115200);
   Serial0.begin(115200);
   for (int i = 0; i < 4; i++) { pinMode(SS_PIN[i], OUTPUT); digitalWrite(SS_PIN[i], HIGH); }
-  // Okuyucular bazen saati durmuş hâlde açılıyor; donanım reseti bunu düzeltiyor. RST sonra hep HIGH.
+  // readers sometimes start with the clock stopped, a hardware reset fixes it
   pinMode(PIN_RST, OUTPUT);
   digitalWrite(PIN_RST, LOW);
   delay(20);
@@ -133,7 +130,7 @@ void loop() {
     o.PCD_WriteRegister(MFRC522::TxModeReg, 0x00);
     o.PCD_WriteRegister(MFRC522::RxModeReg, 0x00);
     o.PCD_WriteRegister(MFRC522::ModWidthReg, 0x26);
-    // WUPA, okunup uyutulmuş kartı da uyandırır: kart cepte durdukça her turda görülür.
+    // WUPA also wakes a halted card, so a card is seen as long as it stays in the slot
     MFRC522::StatusCode d = o.PICC_WakeupA(atqa, &boy);
     String goren;
     if ((d == MFRC522::STATUS_OK || d == MFRC522::STATUS_COLLISION) && o.PICC_ReadCardSerial()) {
@@ -152,9 +149,9 @@ void loop() {
   if (SURGU_BAGLI) {
     long t = 0;
     for (int k = 0; k < 8; k++) t += analogRead(PIN_SURGU);
-    surguOrt = surguOrt < 0 ? t / 8.0f : surguOrt * 0.8f + (t / 8.0f) * 0.2f;   // uzun kabloda titremeyi yumuşat
+    surguOrt = surguOrt < 0 ? t / 8.0f : surguOrt * 0.8f + (t / 8.0f) * 0.2f;   // smooth out noise from the long cable
     int h = (int)surguOrt;
-    if (surguHam < 0 || abs(h - surguHam) > 40) { surguHam = h; surguYolla(); }   // %1 eşik ≈ 82 birim
+    if (surguHam < 0 || abs(h - surguHam) > 40) { surguHam = h; surguYolla(); }   // 1% on the slider is about 82 units
     else if (millis() - sonSurgu > 2000) surguYolla();
   }
   while (Serial.available() || Serial0.available()) {
